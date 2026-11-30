@@ -10,10 +10,10 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args.Length >= 2 && args[0] == "--stress")
+        if (args is ["--stress" or "--bench", _, ..])
         {
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
-            return StressWorker.Run(args[1..]);
+            return args[0] == "--bench" ? Benchmark.Run(args[1..]) : StressWorker.Run(args[1..]);
         }
 
         var updatedIndex = Array.IndexOf(args, UpdateFlow.UpdatedArgument);

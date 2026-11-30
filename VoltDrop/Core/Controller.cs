@@ -21,6 +21,7 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
     bool _applyOnStart = true;
     bool _initialized;
     volatile bool _shutDown;
+    volatile bool _resetAfterStop;
     int _resumeVersion;
 
     public AppPhase Phase { get; private set; } = startDelay > TimeSpan.Zero ? AppPhase.Waiting : AppPhase.Starting;
@@ -34,7 +35,10 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
     public string? PowerBlocked => hw.PowerBlocked;
 
     public event Action? Changed;
+    /// <summary>Важное сообщение: в открытом окне оно уже есть в баннере.</summary>
     public event Action<string>? Notify;
+    /// <summary>Короткое уведомление об успешном действии: показать и скрыть.</summary>
+    public event Action<string>? Info;
     public event Action<TuneProgress>? Progress;
     public event Action<string>? TestPhase;
     public event Action<Telemetry>? Sampled;
@@ -79,11 +83,11 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
         if (State.Profile is not { Enabled: true } profile || State.PausedReason is not null) return;
         if (!_applyOnStart)
         {
-            Message = "Профиль в этот раз не применён.";
+            Info?.Invoke("Профиль в этот раз не включён, работает сток.");
             return;
         }
         Apply(profile);
-        Notify?.Invoke($"Профиль {Text.Value(profile.Mode, profile.Value)} применён.");
+        Info?.Invoke($"Включён профиль «{profile.Title}»");
     }
 
     /// <summary>true, если прошлый сеанс оборвался.</summary>
@@ -100,7 +104,7 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
             State.Tuning = null;
             if (journal.Phase is TunePhase.Probe or TunePhase.Baseline || journal.Mode == TuneMode.Power)
             {
-                State.PausedReason = "Подбор оборвался без заметного снижения напряжения. Если ПК завис или перезагрузился, он нестабилен и на заводских настройках.";
+                State.PausedReason = "Подбор оборвался без заметного снижения напряжения. Если ПК завис или перезагрузился, он нестабилен и на стоке.";
                 if (State.Profile is not null) State.Profile.Enabled = false;
             }
             else
@@ -116,15 +120,18 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
                 State.Profile = profile;
                 State.PausedReason = null;
                 Message = profile is null
-                    ? "После сбоя стабильного снижения не осталось, работают заводские значения."
+                    ? "После сбоя стабильного снижения не осталось, работает сток."
                     : $"После сбоя выбрано последнее стабильное значение: {Text.Mv(profile.Value)}.";
             }
         }
         else
         {
-            State.PausedReason = State.Profile is { } p
-                ? $"Прошлый сеанс с профилем {Text.Value(p.Mode, p.Value)} оборвался аварийно. Сам профиль больше не включится, пока ты не применишь его вручную."
-                : "Прошлый сеанс оборвался аварийно.";
+            if (State.Profile is { } p)
+            {
+                p.Crashes++;
+                State.PausedReason = $"Прошлый сеанс с профилем «{p.Title}» оборвался аварийно. Сам он больше не включится, пока ты не включишь его вручную.";
+            }
+            else State.PausedReason = "Прошлый сеанс оборвался аварийно.";
         }
 
         State.GuardActive = false;
@@ -148,15 +155,26 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
         return $"{hw.MachineId}|{Offset(OcMailbox.Core)}|{Offset(OcMailbox.Ring)}";
     }
 
+    const string Outdated = "После подбора изменились процессор, BIOS, микрокод или настройки напряжения. Этот профиль больше небезопасен, подбор нужно повторить.";
+
+    /// <summary>Профиль подобран для этого процессора, платы, BIOS и микрокода. Драйвер для проверки не нужен.</summary>
+    public bool IsForThisMachine(Profile profile) => profile.Fingerprint.StartsWith(hw.MachineId + "|", StringComparison.Ordinal);
+
+    /// <summary>Полная проверка: ещё и смещения напряжения, заданные в BIOS.</summary>
+    void EnsureCompatible(Profile profile, OriginalState original)
+    {
+        if (profile.Fingerprint != Fingerprint(original)) throw new TuneException(Outdated);
+    }
+
     void Apply(Profile profile)
     {
         var original = Original();
         if (profile.Fingerprint != Fingerprint(original))
         {
             profile.Enabled = false;
-            State.PausedReason = "После подбора изменились процессор, BIOS, микрокод или настройки напряжения. Старый профиль небезопасен, подбор нужно повторить.";
+            State.PausedReason = Outdated;
             store.Save();
-            throw new TuneException(State.PausedReason);
+            throw new TuneException(Outdated);
         }
 
         EnterGuard();
@@ -167,7 +185,6 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
             throw;
         }
         Applied = true;
-        Message = "";
     }
 
     void Write(OriginalState original, Profile profile)
@@ -195,56 +212,192 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
         store.Save();
     }
 
-    public Task ApplyAsync() => Exclusive(AppPhase.Busy, () =>
+    /// <summary>Включает профиль; без <paramref name="id"/> — выбранный. Перед переключением всегда возвращается сток.</summary>
+    public Task ApplyAsync(string? id = null) => Exclusive(AppPhase.Busy, () =>
     {
-        if (State.Profile is not { } profile) return;
-        State.PausedReason = null;
-        profile.Enabled = true;
-        Apply(profile);
+        if (Find(id) is not { } profile) return;
+        EnsureCompatible(profile, Original()); // до того, как выключим текущий профиль
+        Switch(profile);
+        Info?.Invoke($"Включён профиль «{profile.Title}»");
     });
 
-    /// <summary>Поднять напряжение профиля на 10 мВ и применить его.</summary>
+    Profile? Find(string? id) => id is null ? State.Profile : State.Profiles.Find(p => p.Id == id);
+
+    void Switch(Profile profile)
+    {
+        if (State.Profile is { } previous) previous.Enabled = false;
+        if (Applied) LeaveGuard(Original());
+        State.Profile = profile;
+        State.PausedReason = null;
+        profile.Enabled = true;
+        try { Apply(profile); }
+        catch
+        {
+            // Не получилось включить сейчас — сам при следующем запуске тоже не включится.
+            profile.Enabled = false;
+            store.Save();
+            throw;
+        }
+    }
+
+    /// <summary>Поднять напряжение профиля на 10 мВ и включить его.</summary>
     public Task SoftenAsync() => Exclusive(AppPhase.Busy, () =>
     {
         if (State.Profile is not { Mode: TuneMode.Offset } profile) return;
+        EnsureCompatible(profile, Original());
         if (Applied) LeaveGuard(Original());
         profile.Value = Math.Min(0, profile.Value + 10);
         profile.Confirmed = false;
-        State.PausedReason = null;
+        profile.Crashes = 0;
+        profile.After = null; // замер относился к прежнему значению
+        profile.Reason = "Напряжение поднято вручную";
         if (profile.Value == 0)
         {
             State.Profile = null;
+            State.Profiles.Remove(profile);
+            State.PausedReason = null;
             store.Save();
-            Message = "Снижать больше нечего, работают заводские значения.";
+            Info?.Invoke("Смягчать больше некуда: профиль удалён, работает сток.");
             return;
         }
-        profile.Enabled = true;
-        Apply(profile);
+        Switch(profile);
+        Info?.Invoke($"Профиль смягчён до {Text.Mv(profile.Value)}");
     });
 
-    public Task ResetAsync() => Exclusive(AppPhase.Busy, () =>
+    /// <summary>Возвращает значения BIOS. Во время подбора или замера сначала останавливает их: сток вернётся сам.</summary>
+    public Task ResetAsync()
     {
-        if (State.Profile is { } profile) profile.Enabled = false;
-        LeaveGuard(Original());
-        Message = "Работают заводские значения.";
+        if (Phase == AppPhase.Tuning)
+        {
+            _resetAfterStop = true;
+            StopTuning();
+            return Task.CompletedTask;
+        }
+        return Exclusive(AppPhase.Busy, () =>
+        {
+            if (State.Profile is { } profile) profile.Enabled = false;
+            LeaveGuard(Original());
+            State.PausedReason = null;
+            store.Save();
+            Info?.Invoke("Сток восстановлен. Сохранённые профили остались.");
+        });
+    }
+
+    public Task RenameAsync(string id, string name) => Exclusive(AppPhase.Busy, () =>
+    {
+        if (Find(id) is not { } profile) return;
+        name = name.Trim();
+        profile.Name = name.Length > Profile.MaxName ? name[..Profile.MaxName] : name;
+        store.Save();
     });
 
-    public Task TuneAsync(TuneMode mode) => Exclusive(AppPhase.Tuning, async () =>
+    public Task DeleteAsync(string id) => Exclusive(AppPhase.Busy, () =>
     {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_quit.Token);
-        _tuning = cts;
-        var original = Original();
-        Message = "";
-        if (Applied) LeaveGuard(original);
-        var previous = State.Profile;
-        if (previous is not null) previous.Enabled = false;
-        State.PausedReason = null;
+        if (Find(id) is not { } profile) return;
+        if (profile == State.Profile)
+        {
+            profile.Enabled = false;
+            if (Applied) LeaveGuard(Original());
+            State.Profile = null;
+            State.PausedReason = null;
+        }
+        State.Profiles.Remove(profile);
+        store.Save();
+        Info?.Invoke($"Профиль «{profile.Title}» удалён");
+    });
 
+    Tuner NewTuner()
+    {
         var tuner = new Tuner(hw, stress, errors, store, settleMs);
         tuner.Progress += p => Progress?.Invoke(p);
         tuner.PhaseChanged += p => TestPhase?.Invoke(p);
         tuner.Sampled += t => Sampled?.Invoke(t);
         tuner.StepsChanged += () => Changed?.Invoke();
+        return tuner;
+    }
+
+    /// <summary>Заново меряет выбранный профиль для таблицы: сначала сток, потом профиль. Подбор не нужен.</summary>
+    public Task MeasureAsync() => Exclusive(AppPhase.Tuning, async () =>
+    {
+        if (State.Profile is not { } profile) return;
+        var original = Original();
+        EnsureCompatible(profile, original);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_quit.Token);
+        _tuning = cts;
+        _resetAfterStop = false;
+        var (wasApplied, wasEnabled) = (Applied, profile.Enabled);
+        var tuner = NewTuner();
+        try
+        {
+            // На время замера профиль выключен и на диске: если ПК упадёт, сам он не включится.
+            profile.Enabled = false;
+            LeaveGuard(original);
+            var (before, stockError) = await tuner.MeasureAsync("Замер: сток", profile.Mode, 0, TunePlan.Measure, () => true, cts.Token);
+            if (before is null) throw Tuner.StockUnstable(stockError);
+
+            EnterGuard();
+            Write(original, profile);
+            var (after, error) = await tuner.MeasureAsync("Замер: профиль", profile.Mode, profile.Value, TimeSpan.Zero,
+                () => profile.Mode == TuneMode.Offset ? hw.VerifyOffset(original, profile.Value) : hw.VerifyPowerLimit(original, profile.Value), cts.Token);
+            if (after is null)
+            {
+                profile.Crashes++;
+                profile.Confirmed = false;
+                throw new TuneException($"Профиль «{profile.Title}» нестабилен: {error}. Он выключен, работает сток.");
+            }
+
+            profile.Before = before;
+            profile.After = after;
+            if (wasApplied) KeepApplied(profile);
+            else
+            {
+                profile.Enabled = wasEnabled;
+                LeaveGuard(original);
+            }
+            Info?.Invoke("Замер готов");
+        }
+        catch (OperationCanceledException)
+        {
+            LeaveGuard(original);
+            if (!wasApplied || _shutDown || _resetAfterStop)
+            {
+                // При выходе профиль остаётся выбранным для следующего запуска, при сбросе — нет.
+                profile.Enabled = wasEnabled && !_resetAfterStop;
+                store.Save();
+            }
+            else Switch(profile);
+            Info?.Invoke(_resetAfterStop ? "Замер остановлен, работает сток" : "Замер остановлен");
+        }
+        catch
+        {
+            LeaveGuard(original);
+            throw;
+        }
+        finally { _tuning = null; }
+    });
+
+    void KeepApplied(Profile profile)
+    {
+        lock (_shutdownLock)
+        {
+            if (_shutDown) throw new OperationCanceledException();
+            profile.Enabled = true;
+            Applied = true;
+            store.Save();
+        }
+    }
+    public Task TuneAsync(TuneMode mode) => Exclusive(AppPhase.Tuning, async () =>
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_quit.Token);
+        _tuning = cts;
+        _resetAfterStop = false;
+        var original = Original();
+        if (Applied) LeaveGuard(original);
+        var previous = State.Profile;
+        if (previous is not null) previous.Enabled = false;
+        State.PausedReason = null;
+
+        var tuner = NewTuner();
         try
         {
             var profile = await tuner.RunAsync(mode, original, Fingerprint(original), cts.Token);
@@ -254,8 +407,8 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
                 hw.Restore(original);
                 FinishTuning(null, false);
                 Message = mode == TuneMode.Offset
-                    ? "Запаса для снижения нет: работают заводские значения."
-                    : "Любой более низкий лимит заметно замедляет процессор. Работают заводские значения.";
+                    ? "Запаса для снижения нет, работает сток."
+                    : "Любой более низкий лимит заметно замедляет процессор. Работает сток.";
             }
             else
             {
@@ -263,7 +416,7 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
                 // Найденное значение уже в процессоре: профиль, страж и конец подбора пишем одной записью.
                 FinishTuning(profile, true);
                 Applied = true;
-                Notify?.Invoke($"Подбор завершён. Профиль {Text.Value(profile.Mode, profile.Value)} применён.");
+                Info?.Invoke($"Подбор завершён. Профиль «{profile.Title}» сохранён и включён");
             }
             if (Message.Length > 0) Notify?.Invoke(Message);
         }
@@ -272,9 +425,9 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
             hw.Restore(original);
             var partial = State.Tuning is { } j ? Tuner.FromInterrupted(j, "Подбор остановлен вручную") : null;
             FinishTuning(partial ?? previous, false);
-            Message = partial is null
-                ? "Подбор остановлен."
-                : $"Подбор остановлен. Последнее стабильное значение, {Text.Value(partial.Mode, partial.Value)}, сохранено, но не применено.";
+            Info?.Invoke(partial is null
+                ? "Подбор остановлен, работает сток"
+                : $"Подбор остановлен. Профиль «{partial.Title}» сохранён, но не включён");
         }
         catch
         {
@@ -372,6 +525,7 @@ public sealed class Controller(IHardware hw, IStress stress, IErrorMonitor error
         {
             if (_shutDown) return;
             Phase = phase;
+            if (phase != AppPhase.Starting) Message = ""; // прошлое сообщение больше не актуально
             Changed?.Invoke();
             // Без возврата в UI-поток: при выходе он ждёт этот семафор в Shutdown.
             await Task.Run(action).ConfigureAwait(false);

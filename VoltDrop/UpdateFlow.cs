@@ -18,8 +18,10 @@ public sealed class UpdateFlow
     readonly Action _quit;
     Version? _asked;
 
+    /// <summary>Программа только что обновилась: об этом достаточно один раз коротко сообщить.</summary>
+    public bool JustUpdated { get; }
     public UpdateInfo? Available { get; private set; }
-    public string Status { get; private set; }
+    public string Status { get; private set; } = "";
     /// <summary>Ход или ошибка установки: видно на любой вкладке.</summary>
     public string Notice { get; private set; } = "";
     public bool Busy { get; private set; }
@@ -32,7 +34,7 @@ public sealed class UpdateFlow
     {
         (_controller, _canInstall, _demo, _quit) = (controller, canInstall, demo, quit);
         _updater = new Updater(Updater.CreateClient(), Updater.PublicKey, Updater.CurrentVersion, folder);
-        Notice = Status = updated ? $"VoltDrop обновлён до версии {Updater.CurrentVersion}" : "";
+        JustUpdated = updated;
         if (canInstall) Updater.CleanUp(Environment.ProcessPath!, folder);
     }
 
@@ -66,6 +68,7 @@ public sealed class UpdateFlow
     {
         if (Busy) return true;
         Busy = true;
+        Notice = "";
         if (manual) Status = "Проверяю обновления";
         Changed?.Invoke();
         try
@@ -93,7 +96,7 @@ public sealed class UpdateFlow
         _asked = info.Version;
         var text = $"Сейчас установлена версия {Updater.CurrentVersion}.\n\n" +
                    (info.Notes.Length > 0 ? info.Notes + "\n\n" : "") +
-                   "VoltDrop перезапустится, на пару секунд вернутся заводские значения. Профиль и настройки сохранятся.";
+                   "VoltDrop перезапустится, на пару секунд вернётся сток. Профиль и настройки сохранятся.";
         var visible = IsWindowVisible();
         if (ConfirmWindow.Ask(visible ? System.Windows.Application.Current.Windows.OfType<MainWindow>().First() : null,
                 $"Обновить VoltDrop до {info.Version}?", text, "Обновить", "Не сейчас"))

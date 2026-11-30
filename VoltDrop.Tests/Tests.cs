@@ -9,15 +9,29 @@ using VoltDrop.Hardware;
 using VoltDrop.Stress;
 
 // Автотесты без внешних библиотек. Железо не трогают: вместо него работает SimHardware.
-if (args is ["--stress", ..])
+if (args is ["--stress" or "--bench", _, ..])
 {
     Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
-    return StressWorker.Run(args[1..]);
+    return args[0] == "--bench" ? Benchmark.Run(args[1..]) : StressWorker.Run(args[1..]);
 }
 
 Console.OutputEncoding = Encoding.UTF8;
 if (args is ["--keygen", var newKey]) return ReleaseTool.KeyGen(newKey);
 if (args is ["--sign", var signExe, var signVersion, var signKey]) return ReleaseTool.Sign(signExe, signVersion, signKey);
+if (args is ["--measure", var count])
+{
+    // Настоящий набор замеров на текущих настройках, регистры процессора не меняются.
+    var all = new Dictionary<string, List<double>>();
+    for (var i = 0; i < int.Parse(count); i++)
+    {
+        var r = await new StressRunner().BenchmarkAsync(TunePlan.BenchSeconds, _ => { }, default);
+        if (r.Error.Length > 0) { Console.WriteLine(r.Error); return 1; }
+        foreach (var (key, x) in r.Values) (all.TryGetValue(key, out var list) ? list : all[key] = []).Add(x);
+    }
+    foreach (var (key, list) in all)
+        Console.WriteLine($"{key,-10} {string.Join("  ", list.Select(x => x.ToString("0.0")))}   разброс {Metric.From(list).Spread * 100:0.0}%");
+    return 0;
+}
 if (args is ["--score", var runs, var length])
 {
     // Повторяемость замера: разброс должен быть заметно меньше порога CEP (5%).
@@ -431,13 +445,13 @@ await Test("Напряжение заблокировано: режим мощн
 await Test("Оценка времени: режимы «Быстро», «Обычно», «Тщательно» и «Мощность»", _ =>
 {
     TimeSpan Max(int step, int seconds, TuneMode mode) => TunePlan.Max(new() { StepMv = step, LimitMv = -100, TestSeconds = seconds }, mode);
-    Check(Max(15, 60, TuneMode.Offset) == TimeSpan.FromMinutes(10), "быстро");
-    Check(Max(10, 180, TuneMode.Offset) == TimeSpan.FromMinutes(42), "обычно");
-    Check(Max(5, 600, TuneMode.Offset) == TimeSpan.FromMinutes(240), "тщательно");
-    Check(Max(10, 180, TuneMode.Power) == TimeSpan.FromMinutes(21), "мощность");
+    Check(Max(15, 60, TuneMode.Offset) == TimeSpan.FromMinutes(14), "быстро");
+    Check(Max(10, 180, TuneMode.Offset) == TimeSpan.FromMinutes(46), "обычно");
+    Check(Max(5, 600, TuneMode.Offset) == TimeSpan.FromMinutes(244), "тщательно");
+    Check(Max(10, 180, TuneMode.Power) == TimeSpan.FromMinutes(25), "мощность");
     return Task.CompletedTask;
 });
-await Test("Оставшееся время не растёт и к контрольному тесту доходит до нуля", async n =>
+await Test("Оставшееся время не растёт, последним идёт итоговый замер", async n =>
 {
     var left = new List<TimeSpan>();
     var hw = new SimHardware { SecondsScale = 0, FailsAtMv = -1000 };
@@ -447,8 +461,239 @@ await Test("Оставшееся время не растёт и к контро
     c.Progress += p => left.Add(p.After + p.Planned);
     await c.StartAsync();
     await c.TuneAsync(TuneMode.Offset);
-    Check(left[0] == TimeSpan.FromSeconds(14) && left[^1] == TimeSpan.FromSeconds(2), string.Join(" ", left.Select(x => x.TotalSeconds)));
+    Check(left[0] == TimeSpan.FromSeconds(14) + TunePlan.Measure * 2 && left[^1] == TunePlan.Measure, string.Join(" ", left.Select(x => x.TotalSeconds)));
     Check(left.Zip(left.Skip(1)).All(x => x.Second <= x.First), string.Join(" ", left.Select(x => x.TotalSeconds)));
+});
+
+// --- Замер «было/стало» ---
+Dictionary<string, Metric> M(double fps, double watts, double temp, double spread = 0) => new()
+{
+    [BenchKeys.Fps] = new(fps, spread), [BenchKeys.Power(BenchKeys.Game)] = new(watts, spread), [BenchKeys.Temp(BenchKeys.Game)] = new(temp, 0),
+};
+ReportRow Row(List<ReportRow> rows, string name) => rows.Single(r => r.Name == name);
+
+await Test("Сначала два прогона на стоке, в самом конце два таких же на итоговом значении", async n =>
+{
+    var order = new List<string>();
+    var hw = new SimHardware { SecondsScale = 0, OnTest = mv => order.Add($"тест {mv}"), OnBench = mv => order.Add($"замер {mv}") };
+    var store = Store(n);
+    Quick(store);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.TuneAsync(TuneMode.Offset);
+    var text = string.Join(", ", order);
+    Check(text.StartsWith("тест 0, тест 0, замер 0, замер 0, тест -10") && text.EndsWith("тест -70, тест -60, замер -60, замер -60"), text);
+    Check(order.Count(x => x.StartsWith("замер")) == 4, text);
+    var p = Store(n).State.Profile!;
+    Check(p.Before!.Count >= 5 && p.Before.Keys.Order().SequenceEqual(p.After!.Keys.Order()), "наборы замеров на диске не совпадают");
+    Check(Report.Build(p).Count >= 5, "таблица пустая");
+});
+await Test("Ошибка в итоговом замере: программа поднимается на шаг", async n =>
+{
+    var hw = new SimHardware { SecondsScale = 0, BenchFailsAtMv = -55 };
+    var store = Store(n);
+    Quick(store);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.TuneAsync(TuneMode.Offset);
+    Check(hw.Delta == -50 && store.State.Profile is { Value: -50, After: not null }, $"{hw.Delta}. {c.Message}");
+});
+await Test("Таблица: улучшение, ухудшение, погрешность и FPS на ватт", _ =>
+{
+    var rows = Report.Build(new Profile { Before = M(200, 100, 80), After = M(190, 80, 70) });
+    Check(Row(rows, "Средний FPS") is { Trend: Trend.Worse, Change: "−5,0%" or "−5.0%" }, Row(rows, "Средний FPS").ToString());
+    Check(Row(rows, "Расход процессора") is { Trend: Trend.Better, Before: "100 Вт", After: "80 Вт" }, Row(rows, "Расход процессора").ToString());
+    Check(Row(rows, "FPS на ватт").Trend == Trend.Better && Row(rows, "Температура") is { Trend: Trend.Better, Change: "−10 °C" }, "ватты или градусы");
+    var noisy = Report.Build(new Profile { Before = M(200, 100, 80, 0.04), After = M(206, 97, 79, 0.02) });
+    Check(noisy.All(r => r.Trend == Trend.Same && r.Change.Contains("погрешности")), string.Join("\n", noisy));
+    Check(Report.Build(new Profile { Before = M(200, 100, 80) }).Count == 0 && Report.Build(null).Count == 0, "таблица без второго замера");
+    Check(Math.Abs(Metric.From([100, 110]).Spread - 0.1) < 1e-9 && Metric.From([100, 110]).Value == 105, "разброс");
+    return Task.CompletedTask;
+});
+await Test("Средний и «1% низкий» FPS считаются по времени кадров", _ =>
+{
+    var (fps, low) = FrameStats.Summarize([.. Enumerable.Repeat(0.01, 198), 0.05, 0.05]);
+    Check(Math.Abs(low - 20) < 1e-6 && Math.Abs(fps - 200 / 2.08) < 1e-6, $"{fps}, {low}");
+    return Task.CompletedTask;
+});
+await Test("Новый замер без подбора: профиль остаётся включён, таблица заполняется", async n =>
+{
+    var order = new List<int>();
+    var enabledOnStock = true;
+    var hw = new SimHardware { SecondsScale = 0, OnBench = mv => { order.Add(mv); if (mv == 0) enabledOnStock = Store(n).State.Profile!.Enabled; } };
+    var store = Store(n);
+    store.State.Profile = Saved(hw);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.MeasureAsync();
+    Check(order.SequenceEqual([0, 0, -40, -40]), string.Join(",", order));
+    Check(!enabledOnStock, "во время замера стока профиль на диске оставался включён");
+    Check(hw.Delta == -40 && c.Applied && Store(n).State is { GuardActive: true, Profile: { Enabled: true, After: not null } }, "профиль не вернулся");
+});
+await Test("Новый замер нашёл ошибку: профиль выключен, работает сток", async n =>
+{
+    var hw = new SimHardware { SecondsScale = 0, BenchFailsAtMv = -30 };
+    var store = Store(n);
+    store.State.Profile = Saved(hw);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.MeasureAsync();
+    Check(hw.Delta == 0 && !c.Applied && Store(n).State is { GuardActive: false, Profile: { Enabled: false, Crashes: 1 } }, c.Message);
+});
+await Test("Отмена замера возвращает профиль, а сброс во время замера — сток", async n =>
+{
+    foreach (var reset in new[] { false, true })
+    {
+        Controller? c = null;
+        var hw = new SimHardware { BenchScale = 0.01, OnBench = mv => { if (mv == -40) { if (reset) c!.ResetAsync(); else c!.StopTuning(); } } };
+        var name = n + reset;
+        var store = Store(name);
+        store.State.Profile = Saved(hw);
+        c = Make(hw, store);
+        await c.StartAsync();
+        await c.MeasureAsync();
+        var s = Store(name).State;
+        Check(hw.Delta == (reset ? 0 : -40) && s.GuardActive != reset && s.Profile!.Enabled != reset, $"сброс={reset}: {hw.Delta} мВ, страж {s.GuardActive}");
+    }
+});
+await Test("Выход во время замера: сток возвращён, при следующем запуске профиль включится", async n =>
+{
+    var hw = new SimHardware { BenchScale = 0.02 };
+    var store = Store(n);
+    store.State.Profile = Saved(hw);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    var run = c.MeasureAsync();
+    while (hw.Delta == 0 || c.Applied) await Task.Delay(5);
+    c.Shutdown();
+    await run;
+    Check(hw.Delta == 0 && Store(n).State is { GuardActive: false, Profile.Enabled: true }, "неверное состояние после выхода");
+});
+
+// --- Профили ---
+await Test("Профиль из версии 1.1 переезжает в список и остаётся включён", async n =>
+{
+    var hw = Sim();
+    Directory.CreateDirectory(Path.Combine(root, n));
+    File.WriteAllText(Path.Combine(root, n, "state.json"),
+        $$"""{"Profile":{"Mode":"Offset","Value":-40,"Confirmed":true,"Enabled":true,"Fingerprint":{{System.Text.Json.JsonSerializer.Serialize(Print(hw))}},"Baseline":{"Score":5},"Result":null},"GuardActive":false}""");
+    var store = Store(n);
+    Check(store.State is { LegacyProfile: null, Profiles.Count: 1, Profile: { Value: -40, Enabled: true } }, "профиль потерян");
+    await Make(hw, store).StartAsync();
+    var id = store.State.SelectedId;
+    Check(hw.Delta == -40 && Store(n).State is { Profiles.Count: 1 } s && s.SelectedId == id && s.Profile is { Value: -40 }, "после сохранения профиль изменился");
+});
+await Test("Новый подбор сохраняет профиль рядом со старым", async n =>
+{
+    var hw = Sim();
+    var store = Store(n);
+    Quick(store);
+    var old = Saved(hw, -20);
+    old.Enabled = false;
+    store.State.Profile = old;
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.TuneAsync(TuneMode.Offset);
+    var s = Store(n).State;
+    Check(s.Profiles.Select(p => p.Value).SequenceEqual([-20, -60]) && s.Profile!.Value == -60, string.Join(",", s.Profiles.Select(p => p.Value)));
+});
+await Test("Неудачный подбор и сбой при подборе не удаляют старые профили", async n =>
+{
+    var hw = Sim(-10);
+    var store = Store(n);
+    Quick(store);
+    store.State.Profile = Saved(hw, -5);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.TuneAsync(TuneMode.Offset);
+    Check(Store(n).State is { Profiles.Count: 1, Profile: null } && hw.Delta == 0, "после неудачного подбора");
+    store.State.Tuning = new TuningJournal { Phase = TunePhase.Testing, Current = -10 };
+    c.Shutdown();
+    store.Save();
+    var next = Store(n);
+    await Make(new SimHardware { SecondsScale = 0, BootId = 2 }, next).StartAsync();
+    Check(next.State.Profiles.Count == 1, "после сбоя");
+});
+await Test("Переключение профилей идёт через сток, включён всегда только один", async n =>
+{
+    var hw = Sim();
+    var store = Store(n);
+    var power = new Profile { Mode = TuneMode.Power, Value = 180, Fingerprint = Print(hw) };
+    store.State.Profiles.Add(power);
+    store.State.Profile = Saved(hw);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.ApplyAsync(power.Id);
+    Check(hw.Delta == 0 && hw.Watts == 180, $"остался прежний профиль: {hw.Delta} мВ, {hw.Watts} Вт");
+    var s = Store(n).State;
+    Check(s.Profiles.Count(p => p.Enabled) == 1 && s.SelectedId == power.Id && s.GuardActive, "включено несколько профилей");
+});
+await Test("Профиль для другого BIOS не включается, текущий продолжает работать", async n =>
+{
+    var hw = Sim();
+    var store = Store(n);
+    var foreign = new Profile { Value = -80, Fingerprint = "Другой BIOS|0|0" };
+    store.State.Profiles.Add(foreign);
+    store.State.Profile = Saved(hw);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    Check(!c.IsForThisMachine(foreign) && c.IsForThisMachine(store.State.Profile!), "совместимость");
+    await c.ApplyAsync(foreign.Id);
+    Check(hw.Delta == -40 && c.Applied && store.State is { PausedReason: null, Profile.Value: -40 } && c.Message.Contains("BIOS"), c.Message);
+});
+await Test("Сброс до стока: значения BIOS, профили целы, при запуске ничего не включается", async n =>
+{
+    var hw = new SimHardware(-20) { SecondsScale = 0 };
+    var store = Store(n);
+    store.State.Profile = Saved(hw);
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.ResetAsync();
+    Check(hw.Delta == 0 && OcMailbox.GetOffsetRaw(hw.ReadOriginal().Domains[0]) == -20 && !c.Applied, "вернулись не значения BIOS");
+    c.Shutdown();
+    var next = new SimHardware(-20) { SecondsScale = 0, BootId = 2 };
+    var after = Store(n);
+    await Make(next, after).StartAsync();
+    Check(next.Writes == 0 && after.State.Profiles.Count == 1, "профиль включился или пропал");
+});
+await Test("Сбой записывается именно тому профилю, который работал", async n =>
+{
+    var hw = Sim();
+    var store = Store(n);
+    var other = new Profile { Value = -10, Fingerprint = Print(hw) };
+    store.State.Profiles.Add(other);
+    store.State.Profile = Saved(hw);
+    await Make(hw, store).StartAsync(); // дальше «падение»: Shutdown не вызван
+    var next = Store(n);
+    await Make(new SimHardware { SecondsScale = 0, BootId = 2 }, next).StartAsync();
+    Check(next.State.Profiles.Single(p => p.Id == other.Id).Crashes == 0 && next.State.Profile!.Crashes == 1, "сбой записан не туда");
+});
+await Test("Удаление работающего профиля возвращает сток, имя обрезается и сохраняется", async n =>
+{
+    var hw = Sim();
+    var store = Store(n);
+    store.State.Profile = Saved(hw);
+    var id = store.State.SelectedId!;
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.RenameAsync(id, "  " + new string('я', 60));
+    Check(Store(n).State.Profile!.Title == new string('я', Profile.MaxName), "имя");
+    await c.RenameAsync(id, " ");
+    Check(Store(n).State.Profile!.Title == "Напряжение −40 мВ", "обычное название");
+    await c.DeleteAsync(id);
+    Check(hw.Delta == 0 && Store(n).State is { GuardActive: false, Profiles.Count: 0, SelectedId: null }, "профиль или страж остались");
+});
+await Test("Смягчение сбрасывает замер прежнего значения", async n =>
+{
+    var hw = Sim();
+    var store = Store(n);
+    var p = Saved(hw);
+    (p.Before, p.After) = (M(1, 1, 1), M(1, 1, 1));
+    store.State.Profile = p;
+    var c = Make(hw, store);
+    await c.StartAsync();
+    await c.SoftenAsync();
+    Check(hw.Delta == -30 && Store(n).State.Profile is { Value: -30, After: null, Confirmed: false, Enabled: true }, $"{hw.Delta}");
 });
 
 // --- Обновление ---
@@ -558,6 +803,17 @@ await Test("Настоящий стресс-тест: 8 с на всех ядр�
     var broken = await runner.RunAsync(4, "0000000000000001-0000000000000002", _ => { }, default);
     Check(!broken.Ok && broken.Error.Contains("Ошибка"), "ошибка вычислений не замечена");
     Console.WriteLine($"       скорость {first.Score:0} и {second.Score:0} (короткий прогон), разница {Math.Abs(first.Score / second.Score - 1) * 100:0.0}%");
+});
+
+await Test("Настоящий замер: все тесты отработали, результаты правдоподобны", async _ =>
+{
+    var phases = new List<string>();
+    var r = await new StressRunner().BenchmarkAsync(8, phases.Add, default);
+    Check(r.Error.Length == 0, r.Error);
+    Check(phases.SequenceEqual([BenchKeys.Game, BenchKeys.Archive, BenchKeys.Single, BenchKeys.Max]), string.Join(", ", phases));
+    Check(r.Values.Count == 5 && r.Values.Values.All(x => x > 0 && double.IsFinite(x)), string.Join(", ", r.Values));
+    Check(r.Values[BenchKeys.LowFps] <= r.Values[BenchKeys.Fps] && r.Values[BenchKeys.SingleSpeed] < r.Values[BenchKeys.ArchiveSpeed], string.Join(", ", r.Values));
+    Console.WriteLine("       " + string.Join("  ", r.Values.Select(x => $"{x.Key} {x.Value:0.0}")));
 });
 
 Console.WriteLine($"\nПройдено {passed}, провалено {failed}");

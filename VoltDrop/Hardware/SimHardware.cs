@@ -17,6 +17,8 @@ public sealed class SimHardware : IHardware, IStress, IErrorMonitor
     /// <summary>Модель UVP: запись принимается и читается обратно, но напряжение не меняется.</summary>
     public bool Uvp { get; init; }
     public double SecondsScale { get; init; } = 1;
+    /// <summary>То же для замеров «было/стало».</summary>
+    public double BenchScale { get; init; }
     public string? OpenError { get; init; }
     public bool FailRestore { get; set; }
     /// <summary>Чужая нагрузка: каждый второй замер ниже на эту долю.</summary>
@@ -104,6 +106,30 @@ public sealed class SimHardware : IHardware, IStress, IErrorMonitor
         if (_watts < 190) score *= 0.9;
         if (++_runs % 2 == 0) score *= 1 - Noise;
         return new(true, "", score, "A-B");
+    }
+
+    /// <summary>С этого смещения ошибается только замер, а стресс-тест проходит.</summary>
+    public int BenchFailsAtMv { get; init; } = -1000;
+    public Action<int>? OnBench { get; set; }
+
+    public async Task<BenchResult> BenchmarkAsync(int seconds, Action<string> onPhase, CancellationToken ct)
+    {
+        OnBench?.Invoke(_delta);
+        foreach (var phase in new[] { BenchKeys.Game, BenchKeys.Archive, BenchKeys.Single, BenchKeys.Max })
+        {
+            onPhase(phase);
+            await Task.Delay((int)(seconds * 250 * BenchScale), ct);
+        }
+        if (_delta <= BenchFailsAtMv) return new("После распаковки файл не совпал с исходным", []);
+        var speed = (1 - _delta * 0.0004) * (_watts < 190 ? 0.9 : 1) * (1 + _random.NextDouble() * 0.004);
+        return new("", new()
+        {
+            [BenchKeys.Fps] = 240 * speed,
+            [BenchKeys.LowFps] = 160 * speed,
+            [BenchKeys.ArchiveSpeed] = 900 * speed,
+            [BenchKeys.SingleSpeed] = 62 * speed,
+            [BenchKeys.Gflops] = 1100 * speed,
+        });
     }
 
     public string? ErrorsSince(DateTime utc) => null;

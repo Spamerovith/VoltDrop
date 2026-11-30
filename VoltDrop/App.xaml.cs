@@ -33,7 +33,7 @@ public partial class App : System.Windows.Application
         string folder;
         if (_demo)
         {
-            var sim = new SimHardware { SecondsScale = 1.0 / 60 };
+            var sim = new SimHardware { SecondsScale = 1.0 / 60, BenchScale = 0.1 };
             (hw, stress, errors) = (sim, sim, sim);
             folder = Path.Combine(Path.GetTempPath(), "VoltDropDemo");
         }
@@ -67,10 +67,14 @@ public partial class App : System.Windows.Application
             _window.Hide();
             if (_hintShown) return;
             _hintShown = true;
-            Balloon("VoltDrop работает в трее. Чтобы вернуть заводские значения и закрыть программу, нажми «Выход» в её меню.");
+            Balloon("VoltDrop работает в трее. Чтобы вернуть сток и закрыть программу, нажми «Выход» в её меню.");
         };
         CreateTray();
         _controller.Notify += text => Dispatcher.BeginInvoke(() => { if (!_window.IsVisible) Balloon(text); });
+        _controller.Info += text => Dispatcher.BeginInvoke(() =>
+        {
+            if (_window.IsVisible) _window.ShowToast(text); else Balloon(text);
+        });
         _controller.Changed += () => Dispatcher.BeginInvoke(UpdateTray);
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -79,6 +83,7 @@ public partial class App : System.Windows.Application
         _showWait = ThreadPool.RegisterWaitForSingleObject(_show, (_, _) => Dispatcher.BeginInvoke(ShowWindow), null, -1, false);
 
         if (!_autostart) ShowWindow();
+        if (updates.JustUpdated) _window.ShowToast($"VoltDrop обновлён до {Updater.CurrentVersion}");
         _ = _controller.StartAsync();
         _ = updates.RunAsync();
     }
@@ -87,7 +92,28 @@ public partial class App : System.Windows.Application
     {
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Открыть", null, (_, _) => ShowWindow());
+        var profiles = new Forms.ToolStripMenuItem("Профили");
+        var reset = new Forms.ToolStripMenuItem("Сбросить до стока", null, async (_, _) => await _controller.ResetAsync());
+        menu.Items.Add(profiles);
+        menu.Items.Add(reset);
         menu.Items.Add("Выход", null, (_, _) => Quit());
+        menu.Opening += (_, _) =>
+        {
+            var idle = _controller.Phase == AppPhase.Idle && _controller.Ready;
+            reset.Enabled = idle || _controller.Phase == AppPhase.Tuning;
+            profiles.DropDownItems.Clear();
+            foreach (var p in _controller.State.Profiles.ToArray())
+            {
+                var id = p.Id;
+                // Двойной & выводит сам знак, а не подчёркивает следующую букву.
+                profiles.DropDownItems.Add(new Forms.ToolStripMenuItem(p.Title.Replace("&", "&&"), null, async (_, _) => await _controller.ApplyAsync(id))
+                {
+                    Checked = _controller.Applied && id == _controller.State.SelectedId,
+                    Enabled = _controller.IsForThisMachine(p),
+                });
+            }
+            profiles.Enabled = idle && profiles.DropDownItems.Count > 0;
+        };
         using var icon = GetResourceStream(new Uri("Resources/VoltDrop.ico", UriKind.Relative)).Stream;
         _tray = new Forms.NotifyIcon
         {
@@ -103,13 +129,14 @@ public partial class App : System.Windows.Application
     void UpdateTray()
     {
         var profile = _controller.State.Profile;
-        _tray.Text = _controller.Phase switch
+        var text = _controller.Phase switch
         {
             AppPhase.Waiting => $"VoltDrop: начну через {Math.Ceiling(_controller.WaitLeft.TotalSeconds):0} с",
-            AppPhase.Tuning => "VoltDrop: идёт подбор",
-            _ when _controller.Applied && profile is not null => $"VoltDrop: {Text.Value(profile.Mode, profile.Value)}",
-            _ => "VoltDrop: заводские значения",
+            AppPhase.Tuning => "VoltDrop: идёт тест",
+            _ when _controller.Applied && profile is not null => $"VoltDrop: {profile.Title}",
+            _ => "VoltDrop: сток",
         };
+        _tray.Text = text.Length > 63 ? text[..63] : text; // старый предел Windows для подсказки
     }
 
     void Balloon(string text) => _tray.ShowBalloonTip(8000, "VoltDrop", text, Forms.ToolTipIcon.None);

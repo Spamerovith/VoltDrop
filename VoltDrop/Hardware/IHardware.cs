@@ -29,6 +29,8 @@ public interface IHardware : IDisposable
 public interface IStress
 {
     Task<StressResult> RunAsync(int seconds, string reference, Action<string> onPhase, CancellationToken ct);
+    /// <summary>Набор замеров «было/стало», см. <see cref="BenchKeys"/>.</summary>
+    Task<BenchResult> BenchmarkAsync(int seconds, Action<string> onPhase, CancellationToken ct);
 }
 
 public interface IErrorMonitor

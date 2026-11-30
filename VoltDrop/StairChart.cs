@@ -54,7 +54,7 @@ public sealed class StairChart : FrameworkElement
             Centered(dc, Label(mark, color, 14, width), center, y - 20);
 
             var value = step?.Value ?? _current!.Value;
-            Centered(dc, Label(value == 0 ? "завод" : Text.Value(_mode, value), "TextPrimary", 12, width), center, ActualHeight - 36);
+            Centered(dc, Label(value == 0 ? "сток" : Text.Value(_mode, value), "TextPrimary", 12, width), center, ActualHeight - 36);
             if (step is { Outcome: not StepOutcome.Failed })
             {
                 var speed = baseScore > 0 && i > 0 ? $"{(step.Score / baseScore - 1) * 100:+0.0;−0.0;0}%" : "";

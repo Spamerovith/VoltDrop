@@ -35,12 +35,7 @@ public static class StressWorker
         // Приоритет ниже обычного: интерфейс и система должны отвечать во время теста.
         Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal;
 
-        // Если родитель исчез, его конец stdin закроется: тест не останется работать сам по себе.
-        new Thread(() =>
-        {
-            try { while (Console.In.Read() >= 0) { } } catch (IOException) { }
-            Environment.Exit(3);
-        }) { IsBackground = true }.Start();
+        ExitWithParent();
 
         if (reference.Length > 0)
         {
@@ -75,7 +70,14 @@ public static class StressWorker
         return 0;
     }
 
-    static void Say(string line)
+    /// <summary>Если родитель исчез, его конец stdin закроется: тест не останется работать сам по себе.</summary>
+    internal static void ExitWithParent() => new Thread(() =>
+    {
+        try { while (Console.In.Read() >= 0) { } } catch (IOException) { }
+        Environment.Exit(3);
+    }) { IsBackground = true }.Start();
+
+    internal static void Say(string line)
     {
         lock (Out)
         {
@@ -206,8 +208,12 @@ public static class StressWorker
         if (IntBlock(buffer) != _refInt) Fail($"Ошибка целочисленных вычислений, логическое ядро {cpu}");
     }
 
+    const int FmaIterations = 100_000;
+    /// <summary>Операций в блоке: 10 векторов по 4 числа, в каждом умножение и сложение.</summary>
+    internal const double FmaBlockFlops = FmaIterations * 10.0 * 4 * 2;
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    static ulong FmaBlock()
+    internal static ulong FmaBlock()
     {
         var mul = Vector256.Create(0.9999997);
         var add = Vector256.Create(0.0000013);
@@ -221,7 +227,7 @@ public static class StressWorker
         var a7 = Vector256.Create(0.81, 0.82, 0.83, 0.84);
         var a8 = Vector256.Create(0.91, 0.92, 0.93, 0.94);
         var a9 = Vector256.Create(1.01, 1.02, 1.03, 1.04);
-        for (var i = 0; i < 100_000; i++)
+        for (var i = 0; i < FmaIterations; i++)
         {
             a0 = Fma.MultiplyAdd(a0, mul, add);
             a1 = Fma.MultiplyAdd(a1, mul, add);
@@ -274,7 +280,7 @@ public static class StressWorker
         return h ^ g;
     }
 
-    static void Pin(int cpu)
+    internal static void Pin(int cpu)
     {
         if (cpu < 64) SetThreadAffinityMask(GetCurrentThread(), (nuint)1 << cpu);
     }

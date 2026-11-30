@@ -36,6 +36,9 @@ public partial class MainWindow : Window
     DateTime _progressStart;
     string _testPhase = "";
     List<Check> _shownChecks = [];
+    string _shownProfiles = "";
+    List<ReportRow>? _shownReport;
+    readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     bool _syncing;
     bool _reading;
     bool _stopping;
@@ -63,6 +66,7 @@ public partial class MainWindow : Window
         _controller.TestPhase += p => Dispatcher.BeginInvoke(() => { _testPhase = p; Refresh(); });
         _controller.Sampled += t => Dispatcher.BeginInvoke(() => ShowTelemetry(t));
         _updates.Changed += Refresh;
+        _toastTimer.Tick += (_, _) => HideToast();
         _timer.Tick += async (_, _) => await OnTimer();
         IsVisibleChanged += (_, _) =>
         {
@@ -86,6 +90,7 @@ public partial class MainWindow : Window
     {
         if (!_built) return;
         Show(HomePage, HomeTab);
+        Show(ProfilesPage, ProfilesTab);
         Show(ChecksPage, ChecksTab);
         Show(SettingsPage, SettingsTab);
     }
@@ -99,6 +104,31 @@ public partial class MainWindow : Window
     }
 
     void OnShowChecks(object sender, RoutedEventArgs e) => ChecksTab.IsChecked = true;
+
+    // --- Короткое уведомление ---
+
+    public void ShowToast(string text)
+    {
+        ToastText.Text = text;
+        Toast.Visibility = Visibility.Visible;
+        FadeToast(1, 200);
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    void HideToast()
+    {
+        _toastTimer.Stop();
+        FadeToast(0, 150);
+    }
+
+    void FadeToast(double to, int milliseconds)
+    {
+        var fade = new DoubleAnimation(to, TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation ? milliseconds : 0));
+        // Новое уведомление могло появиться, пока гасло старое.
+        if (to == 0) fade.Completed += (_, _) => { if (!_toastTimer.IsEnabled) Toast.Visibility = Visibility.Collapsed; };
+        Toast.BeginAnimation(OpacityProperty, fade);
+    }
 
     // --- Настройки ---
 
@@ -218,7 +248,7 @@ public partial class MainWindow : Window
         Banner.Visibility = If(banner.Length > 0);
         WaitButtons.Visibility = If(phase == AppPhase.Waiting);
 
-        if (tuning) ShowProgress(state);
+        if (tuning) ShowProgress();
         else ShowProfile(profile);
         ProgressPanel.Visibility = If(tuning);
         SetupPanel.Visibility = If(!tuning);
@@ -234,17 +264,19 @@ public partial class MainWindow : Window
                 ? $"Займёт не больше {time}, обычно меньше. ПК может зависнуть: так VoltDrop находит предел."
                 : $"Займёт не больше {time}. Напряжение не меняется, снижаются лимиты мощности.";
 
-        TuneButton.Content = tuning ? "Остановить" : profile is null ? "Начать подбор" : "Подобрать заново";
-        TuneButton.IsEnabled = tuning ? !_stopping : idle && blocked is null && !_updates.Busy;
+        TuneButton.Content = tuning ? "Остановить" : profile is null ? "Начать подбор" : "Новый подбор";
+        var canAct = idle && !_updates.Busy;
+        TuneButton.IsEnabled = tuning ? !_stopping : canAct && blocked is null;
         ApplyButton.Visibility = If(profile is not null && !_controller.Applied && !tuning);
-        ResetButton.Visibility = If(_controller.Applied && !tuning);
+        ResetButton.Visibility = If(!tuning);
         SoftenButton.Visibility = If(profile is { Mode: TuneMode.Offset } && !tuning);
-        ApplyButton.IsEnabled = ResetButton.IsEnabled = SoftenButton.IsEnabled = idle && !_updates.Busy;
+        ApplyButton.IsEnabled = SoftenButton.IsEnabled = canAct && profile is not null && _controller.IsForThisMachine(profile);
+        ResetButton.IsEnabled = canAct;
 
         // Список меняет поток подбора, поэтому рисуем по копии.
         var steps = state.History.ToArray();
         ChartCard.Visibility = If(steps.Length > 0 || tuning);
-        Chart.Update(steps, state.HistoryMode, tuning && _progress is { Planned.Ticks: > 0 } ? _progress.Value : null);
+        Chart.Update(steps, state.HistoryMode, tuning && _progress is { Planned.Ticks: > 0, IsMeasure: false } ? _progress.Value : null);
 
         UpdateButton.Visibility = If(_updates.Available is not null);
         UpdateButton.Content = _updates.Busy ? "Обновляю" : $"Обновить до {_updates.Available?.Version}";
@@ -256,34 +288,37 @@ public partial class MainWindow : Window
         AutostartSwitch.IsEnabled = !_demo && !_autostartBusy && _system.IsAdmin;
         AutostartError.Visibility = If(AutostartError.Text.Length > 0);
         RefreshChecks(tuning);
+        RefreshReport(profile, tuning, canAct);
+        RefreshProfiles(state.Profiles.ToArray(), canAct);
     }
 
-    void ShowProgress(AppState state)
+    void ShowProgress()
     {
         if (_progress is not { } p)
         {
-            (StatusText.Text, ValueText.Text, DetailText.Text, LeftText.Text) = ("Готовлюсь к подбору", "0 мВ", "", "");
+            (StatusText.Text, ValueText.Text, DetailText.Text, LeftText.Text) = ("Готовлюсь", "Сток", "", "");
             StepProgress.Value = 0;
             return;
         }
-        var mode = state.Tuning?.Mode ?? _mode;
-        StatusText.Text = _stopping ? "Останавливаю и возвращаю заводские значения" : p.Title;
-        ValueText.Text = p.Value == 0 && mode == TuneMode.Power ? "Завод" : Text.Value(mode, p.Value);
+        StatusText.Text = _stopping ? "Останавливаю" : p.Title;
+        ValueText.Text = p.Value == 0 ? "Сток" : Text.Value(p.Mode, p.Value);
         DetailText.Text = _testPhase;
         var elapsed = DateTime.UtcNow - _progressStart;
         if (elapsed > p.Planned) elapsed = p.Planned;
         StepProgress.Value = p.Planned > TimeSpan.Zero ? elapsed / p.Planned : 0;
         LeftText.Text = (p.Planned > TimeSpan.Zero ? $"Тест: {elapsed:m\\:ss} из {p.Planned:m\\:ss}. " : "") +
-                        $"До конца подбора не больше {Duration(p.After + p.Planned - elapsed)}.";
+                        $"До конца не больше {Duration(p.After + p.Planned - elapsed)}.";
     }
 
+    /// <summary>Крупно показываем то, что действует сейчас, а не выбранный, но выключенный профиль.</summary>
     void ShowProfile(Profile? profile)
     {
-        StatusText.Text = profile is null ? "Работают заводские значения"
-            : _controller.Applied ? "Профиль работает"
-            : "Профиль сохранён, но не применён";
-        ValueText.Text = profile is null ? "0 мВ" : Text.Value(profile.Mode, profile.Value);
-        DetailText.Text = profile is null ? "" : Describe(profile);
+        var active = _controller.Applied ? profile : null;
+        StatusText.Text = active is null ? "Работает сток" : $"Работает профиль «{active.Title}»";
+        ValueText.Text = active is null ? "0 мВ" : Text.Value(active.Mode, active.Value);
+        DetailText.Text = active is not null ? Describe(active)
+            : profile is not null ? $"Профиль «{profile.Title}» сохранён и выключен."
+            : "Напряжение и лимиты мощности из BIOS.";
     }
 
     static string Duration(TimeSpan time)
@@ -298,10 +333,198 @@ public partial class MainWindow : Window
     {
         var parts = new List<string>();
         if (!profile.Confirmed) parts.Add("Контрольный тест не пройден.");
-        if (profile.Baseline is { Score: > 0 } a && profile.Result is { Score: > 0 } b)
-            parts.Add($"Под нагрузкой: {a.MaxTemp} → {b.MaxTemp} °C, {a.AvgPower:0} → {b.AvgPower:0} Вт, скорость {(b.Score / a.Score - 1) * 100:+0.0;−0.0;0}%.");
+        if (profile.Crashes > 0) parts.Add($"Аварийных завершений: {profile.Crashes}.");
         if (profile.Reason.Length > 0) parts.Add(profile.Reason + ".");
         return string.Join(" ", parts);
+    }
+
+    // --- Таблица «Сток/Профиль» ---
+
+    void RefreshReport(Profile? profile, bool tuning, bool canAct)
+    {
+        var rows = Report.Build(profile);
+        ReportCard.Visibility = If(profile is not null && !tuning);
+        ReportTitle.Text = rows.Count > 0 ? "Как было и как стало" : "Сравнение со стоком";
+        CopyButton.Visibility = If(rows.Count > 0);
+        MeasureButton.Content = rows.Count > 0 ? "Измерить заново" : "Измерить";
+        MeasureButton.IsEnabled = canAct && profile is not null && _controller.IsForThisMachine(profile);
+        ReportNote.Text = rows.Count > 0 ? Report.Note
+            : $"Этот профиль ещё не сравнивали со стоком. Замер займёт около {Duration(TunePlan.Measure * 2)}: сначала сток, потом профиль.";
+
+        if (_shownReport is not null && rows.SequenceEqual(_shownReport)) return;
+        _shownReport = rows;
+        ReportGrid.Children.Clear();
+        ReportGrid.RowDefinitions.Clear();
+        ReportGrid.Visibility = If(rows.Count > 0);
+        if (rows.Count == 0) return;
+
+        AddReportRow(["", "Сток", "Профиль", "Разница"], "Secondary", "TextSecondary", false);
+        foreach (var group in rows.GroupBy(r => r.Section))
+        {
+            AddReportRow([group.Key], "Body", "TextPrimary", true);
+            foreach (var row in group)
+            {
+                // Итог понятен и без цвета: рядом слово «лучше» или «хуже».
+                var (color, word) = row.Trend switch
+                {
+                    Trend.Better => ("Success", " · лучше"),
+                    Trend.Worse => ("Danger", " · хуже"),
+                    _ => ("TextSecondary", ""),
+                };
+                AddReportRow([row.Name, row.Before, row.After, row.Change + word], "Body", color, false);
+            }
+        }
+    }
+
+    void AddReportRow(string[] cells, string style, string lastColor, bool heading)
+    {
+        var index = ReportGrid.RowDefinitions.Count;
+        ReportGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (var i = 0; i < cells.Length; i++)
+        {
+            var cell = new TextBlock
+            {
+                Text = cells[i], Style = (Style)FindResource(style), Margin = new Thickness(0, heading ? 16 : 4, 0, 4),
+                TextAlignment = i == 0 ? TextAlignment.Left : TextAlignment.Right,
+            };
+            if (heading) cell.FontWeight = FontWeights.SemiBold;
+            if (i == 3) cell.Foreground = (Brush)FindResource(lastColor);
+            Grid.SetRow(cell, index);
+            Grid.SetColumn(cell, i);
+            if (heading) Grid.SetColumnSpan(cell, 4);
+            ReportGrid.Children.Add(cell);
+        }
+    }
+
+    void OnCopy(object sender, RoutedEventArgs e)
+    {
+        if (_controller.State.Profile is not { } profile) return;
+        try
+        {
+            System.Windows.Clipboard.SetText(Report.ToText(profile, _demo ? "Демо: данные модели" : $"{_system.Cpu}, {_system.Board}"));
+            ShowToast("Таблица скопирована");
+        }
+        catch (ExternalException) { ShowToast("Буфер обмена занят другой программой, попробуй ещё раз"); }
+    }
+
+    async void OnMeasure(object sender, RoutedEventArgs e)
+    {
+        if (!_demo && !ConfirmWindow.Ask(this, "Измерить сток и профиль?",
+                $"Замер займёт около {Duration(TunePlan.Measure * 2)} и полностью загрузит процессор. Закрой игры и тяжёлые программы, иначе цифры будут неточными.\n\n" +
+                "Если профиль нестабилен, ПК может зависнуть: сохрани файлы.", "Измерить", "Отмена"))
+            return;
+        await RunLong(_controller.MeasureAsync);
+    }
+
+    async Task RunLong(Func<Task> action)
+    {
+        _progress = null;
+        HomeTab.IsChecked = true;
+        SetThreadExecutionState(0x80000001); // не засыпать во время тестов
+        var before = _controller.State.Profile?.After;
+        try { await action(); }
+        finally { SetThreadExecutionState(0x80000000); }
+
+        // Появилась новая таблица — сразу показываем её, прокручивать вручную не нужно.
+        Refresh();
+        if (_controller.State.Profile?.After is { } after && !ReferenceEquals(after, before))
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                var top = ReportCard.TranslatePoint(new System.Windows.Point(), (UIElement)HomePage.Content).Y;
+                HomePage.ScrollToVerticalOffset(top);
+            }, DispatcherPriority.Loaded);
+    }
+
+    // --- Профили ---
+
+    void RefreshProfiles(Profile[] profiles, bool canAct)
+    {
+        var active = _controller.Applied ? _controller.State.SelectedId : null;
+        // Перестраиваем список, только когда он изменился: иначе нажатия и фокус терялись бы каждую секунду.
+        var key = $"{canAct}|{active}|" + string.Join("|", profiles.Select(p =>
+            $"{p.Id},{p.Title},{p.Value},{p.Confirmed},{p.Crashes},{p.After is not null}"));
+        if (key == _shownProfiles) return;
+        _shownProfiles = key;
+
+        ProfileList.Children.Clear();
+        AddProfileCard("Сток", "Напряжение и лимиты мощности из BIOS", active is null, canAct, true, () => _controller.ResetAsync());
+        foreach (var p in profiles.OrderByDescending(p => p.CreatedUtc))
+        {
+            var compatible = _controller.IsForThisMachine(p);
+            var details = new List<string>();
+            if (p.Name.Length > 0) details.Add($"{(p.Mode == TuneMode.Offset ? "напряжение" : "мощность")} {Text.Value(p.Mode, p.Value)}");
+            details.Add($"создан {p.CreatedUtc.ToLocalTime():dd.MM.yyyy HH:mm}");
+            details.Add(p.Confirmed ? "контрольный тест пройден" : "без контрольного теста");
+            if (p.Crashes > 0) details.Add($"аварийных завершений: {p.Crashes}");
+            if (!compatible) details.Add("для другого BIOS или железа, нужен новый подбор");
+            var id = p.Id;
+            AddProfileCard(p.Title, string.Join(" · ", details), id == active, canAct, compatible, () => _controller.ApplyAsync(id),
+                ("Переименовать", () => Rename(id)), ("Удалить", () => Delete(id)));
+        }
+        if (profiles.Length == 0)
+            ProfileList.Children.Add(new TextBlock
+            {
+                Text = "Здесь появятся твои профили. Каждый новый подбор сохраняется отдельно и не заменяет старые.",
+                Style = (Style)FindResource("Secondary"), Margin = new Thickness(24, 16, 24, 0),
+            });
+    }
+
+    void AddProfileCard(string title, string details, bool active, bool canAct, bool canApply, Func<Task> apply,
+        params (string Text, Func<Task> Action)[] extra)
+    {
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+        void AddButton(string text, bool enabled, Func<Task> action)
+        {
+            var button = new Button
+            {
+                Content = text, IsEnabled = enabled, Style = (Style)FindResource("Ghost"),
+                Margin = new Thickness(buttons.Children.Count == 0 ? 0 : 12, 0, 0, 0),
+            };
+            AutomationProperties.SetName(button, $"{text}: {title}");
+            button.Click += async (_, _) => await action();
+            buttons.Children.Add(button);
+        }
+        foreach (var (text, action) in extra) AddButton(text, canAct, action);
+        if (active)
+            buttons.Children.Add(new TextBlock
+            {
+                Text = "✓ Работает", Style = (Style)FindResource("Body"), Foreground = (Brush)FindResource("Success"), Width = 104,
+                TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(extra.Length == 0 ? 0 : 12, 0, 0, 0),
+            });
+        else
+        {
+            AddButton("Включить", canAct && canApply, apply);
+            ((Button)buttons.Children[^1]).Width = 104;
+        }
+
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        texts.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Style = (Style)FindResource("Body") });
+        texts.Children.Add(new TextBlock { Text = details, Margin = new Thickness(0, 4, 0, 0), Style = (Style)FindResource("Secondary") });
+        var row = new DockPanel();
+        DockPanel.SetDock(buttons, Dock.Right);
+        row.Children.Add(buttons);
+        row.Children.Add(texts);
+        ProfileList.Children.Add(new Border
+        {
+            Style = (Style)FindResource("Card"), Padding = new Thickness(24, 16, 24, 16), Margin = new Thickness(0, 8, 0, 0), Child = row,
+        });
+    }
+
+    async Task Rename(string id)
+    {
+        if (_controller.State.Profiles.Find(p => p.Id == id) is not { } profile) return;
+        if (ConfirmWindow.AskText(this, "Имя профиля", "Например, «Игры» или «Тихий». Если оставить поле пустым, вернётся обычное название.",
+                profile.Name, Profile.MaxName, "Сохранить") is { } name)
+            await _controller.RenameAsync(id, name);
+    }
+
+    async Task Delete(string id)
+    {
+        if (_controller.State.Profiles.Find(p => p.Id == id) is not { } profile) return;
+        var active = _controller.Applied && profile.Id == _controller.State.SelectedId;
+        if (ConfirmWindow.Ask(this, $"Удалить «{profile.Title}»?",
+                "Вернуть профиль не получится." + (active ? " Он сейчас работает: сначала вернётся сток." : ""), "Удалить", "Отмена"))
+            await _controller.DeleteAsync(id);
     }
 
     /// <summary>Риски, о которых нужно узнать до начала подбора. Они повторяются в окне подтверждения.</summary>
@@ -447,10 +670,7 @@ public partial class MainWindow : Window
                 "Начать", "Отмена"))
             return;
 
-        _progress = null;
-        SetThreadExecutionState(0x80000001); // не засыпать во время подбора
-        try { await _controller.TuneAsync(_mode); }
-        finally { SetThreadExecutionState(0x80000000); }
+        await RunLong(() => _controller.TuneAsync(_mode));
     }
 
     async void OnApply(object sender, RoutedEventArgs e) => await _controller.ApplyAsync();

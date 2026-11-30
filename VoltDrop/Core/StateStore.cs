@@ -41,6 +41,11 @@ public sealed class StateStore
         {
             State = JsonSerializer.Deserialize<AppState>(File.ReadAllText(_path), Json)
                     ?? throw new JsonException("empty");
+            if (State.LegacyProfile is { } legacy)
+            {
+                State.Profile = legacy;
+                State.LegacyProfile = null;
+            }
         }
         catch (Exception e) when (e is JsonException or IOException or NotSupportedException)
         {

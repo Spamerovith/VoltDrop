@@ -12,6 +12,8 @@
             </StackPanel>
         </Border>
         <TextBlock x:Name="Heading" DockPanel.Dock="Top" Style="{StaticResource Title}" Margin="24,24,24,0"/>
+        <TextBox x:Name="Input" DockPanel.Dock="Bottom" Style="{StaticResource Field}" Margin="24,0,24,24" Visibility="Collapsed"
+                 AutomationProperties.LabeledBy="{Binding ElementName=Heading}"/>
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False" Margin="0,12,0,0">
             <TextBlock x:Name="Message" Style="{StaticResource Body}" Margin="24,0,24,24"/>
         </ScrollViewer>

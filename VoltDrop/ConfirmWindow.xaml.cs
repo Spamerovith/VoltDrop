@@ -26,5 +26,26 @@ public partial class ConfirmWindow : Window
         return window.ShowDialog() == true;
     }
 
+    /// <summary>Просит ввести строку. null — отказ.</summary>
+    public static string? AskText(Window owner, string title, string text, string value, int maxLength, string yes)
+    {
+        var window = new ConfirmWindow { Owner = owner, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        window.Heading.Text = title;
+        window.Message.Text = text;
+        window.YesButton.Content = yes;
+        window.YesButton.IsDefault = true; // здесь Enter безопасен: меняется только имя
+        window.NoButton.Content = "Отмена";
+        window.Input.Visibility = Visibility.Visible;
+        window.Input.MaxLength = maxLength;
+        window.Input.Text = value;
+        window.SourceInitialized += (_, _) => MainWindow.UseDarkTitleBar(window);
+        window.Loaded += (_, _) =>
+        {
+            window.Input.Focus();
+            window.Input.SelectAll();
+        };
+        return window.ShowDialog() == true ? window.Input.Text : null;
+    }
+
     void OnYes(object sender, RoutedEventArgs e) => DialogResult = true;
 }

@@ -8,10 +8,11 @@
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
     <DockPanel>
         <!-- Вкладки -->
-        <Grid DockPanel.Dock="Top" Margin="32,16,32,0">
+        <Grid DockPanel.Dock="Top" Margin="32,16,32,8">
             <Border HorizontalAlignment="Left" Background="{StaticResource Surface}" CornerRadius="20" Padding="4">
-                <UniformGrid Rows="1" Width="480">
+                <UniformGrid Rows="1" Width="520">
                     <RadioButton x:Name="HomeTab" GroupName="Tabs" Style="{StaticResource Segment}" Content="Главная" IsChecked="True" Checked="OnTab"/>
+                    <RadioButton x:Name="ProfilesTab" GroupName="Tabs" Style="{StaticResource Segment}" Content="Профили" Checked="OnTab"/>
                     <RadioButton x:Name="ChecksTab" GroupName="Tabs" Style="{StaticResource Segment}" Content="Проверка ПК" Checked="OnTab"/>
                     <RadioButton x:Name="SettingsTab" GroupName="Tabs" Style="{StaticResource Segment}" Content="Настройки" Checked="OnTab"/>
                 </UniformGrid>
@@ -19,7 +20,7 @@
             <Button x:Name="UpdateButton" HorizontalAlignment="Right" Style="{StaticResource Ghost}" Click="OnUpdate"/>
         </Grid>
 
-        <Border x:Name="Banner" DockPanel.Dock="Top" Background="{StaticResource SurfaceRaised}" CornerRadius="18" Padding="24,16" Margin="32,16,32,0">
+        <Border x:Name="Banner" DockPanel.Dock="Top" Background="{StaticResource SurfaceRaised}" CornerRadius="18" Padding="24,16" Margin="32,8,32,8">
             <DockPanel>
                 <StackPanel x:Name="WaitButtons" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
                     <Button Style="{StaticResource Ghost}" Content="Не применять" Margin="0,0,12,0" Click="OnWaitSkip"/>
@@ -71,10 +72,11 @@
 
                     <WrapPanel Margin="0,12,0,0">
                         <Button x:Name="TuneButton" Style="{StaticResource Primary}" MinWidth="160" Margin="0,0,12,12" Click="OnTune"/>
-                        <Button x:Name="ApplyButton" Style="{StaticResource Ghost}" Content="Применить профиль" Margin="0,0,12,12" Click="OnApply"/>
-                        <Button x:Name="ResetButton" Style="{StaticResource Ghost}" Content="Вернуть заводские" Margin="0,0,12,12" Click="OnReset"/>
+                        <Button x:Name="ApplyButton" Style="{StaticResource Ghost}" Content="Включить профиль" Margin="0,0,12,12" Click="OnApply"/>
+                        <Button x:Name="ResetButton" Style="{StaticResource Ghost}" Content="Сбросить до стока" Margin="0,0,12,12"
+                                ToolTip="Вернёт напряжение и лимиты мощности из BIOS. Сохранённые профили останутся" Click="OnReset"/>
                         <Button x:Name="SoftenButton" Style="{StaticResource Ghost}" Content="Смягчить на 10 мВ" Margin="0,0,12,12"
-                                ToolTip="Если ПК работает нестабильно: поднимет напряжение профиля на 10 мВ и применит его" Click="OnSoften"/>
+                                ToolTip="Если ПК работает нестабильно: поднимет напряжение профиля на 10 мВ и включит его" Click="OnSoften"/>
                         <Button x:Name="RisksButton" Style="{StaticResource Ghost}" Margin="0,0,12,12" Click="OnShowChecks"/>
                     </WrapPanel>
 
@@ -99,10 +101,34 @@
                         </UniformGrid>
                     </Border>
 
+                    <Border x:Name="ReportCard" Style="{StaticResource Card}" Margin="0,16,0,0">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button x:Name="MeasureButton" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="OnMeasure"/>
+                                <Button x:Name="CopyButton" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="Скопировать" Margin="0,0,12,0" Click="OnCopy"/>
+                                <TextBlock x:Name="ReportTitle" Style="{StaticResource Title}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <Grid x:Name="ReportGrid" Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="120"/>
+                                    <ColumnDefinition Width="120"/>
+                                    <ColumnDefinition Width="184"/>
+                                </Grid.ColumnDefinitions>
+                            </Grid>
+                            <TextBlock x:Name="ReportNote" Style="{StaticResource Secondary}" Margin="0,12,0,0"/>
+                        </StackPanel>
+                    </Border>
+
                     <Border x:Name="ChartCard" Style="{StaticResource Card}" Margin="0,16,0,0">
                         <local:StairChart x:Name="Chart" Height="168" AutomationProperties.Name="Шаги подбора"/>
                     </Border>
                 </StackPanel>
+            </ScrollViewer>
+
+            <!-- Профили -->
+            <ScrollViewer x:Name="ProfilesPage" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                <StackPanel x:Name="ProfileList" Margin="32,16,32,32"/>
             </ScrollViewer>
 
             <!-- Проверка ПК -->
@@ -158,6 +184,11 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
+            <!-- Короткое уведомление: само появляется и исчезает, нажатиям не мешает -->
+            <Border x:Name="Toast" Background="{StaticResource SurfaceSelected}" CornerRadius="20" Padding="20,10" Margin="32,0,32,24"
+                    HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False" Opacity="0" Visibility="Collapsed">
+                <TextBlock x:Name="ToastText" Style="{StaticResource Body}" AutomationProperties.LiveSetting="Polite"/>
+            </Border>
         </Grid>
     </DockPanel>
 </Window>

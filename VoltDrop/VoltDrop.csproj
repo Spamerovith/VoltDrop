@@ -10,7 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>VoltDrop</AssemblyName>
     <RootNamespace>VoltDrop</RootNamespace>
-    <Version>1.1.1</Version>
+    <Version>1.2.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>Resources\VoltDrop.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
