@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>VoltDrop</AssemblyName>
+    <RootNamespace>VoltDrop</RootNamespace>
+    <Version>1.1.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ApplicationIcon>Resources\VoltDrop.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RollForward>Major</RollForward>
+    <StartupObject>VoltDrop.Program</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Resources\VoltDrop.ico" />
+    <EmbeddedResource Include="Resources\IntelMSR.bin" LogicalName="IntelMSR.bin" />
+    <EmbeddedResource Include="Resources\PawnIO.Modules-LICENSE.txt" LogicalName="PawnIO.Modules-LICENSE.txt" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Using Include="System.IO" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,163 @@
+<Window x:Class="VoltDrop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:VoltDrop"
+        Title="VoltDrop" Width="900" Height="840" MinWidth="780" MinHeight="560"
+        WindowStartupLocation="CenterScreen" Icon="Resources/VoltDrop.ico"
+        Background="{StaticResource Canvas}" FontFamily="{StaticResource Ui}"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <DockPanel>
+        <!-- Вкладки -->
+        <Grid DockPanel.Dock="Top" Margin="32,16,32,0">
+            <Border HorizontalAlignment="Left" Background="{StaticResource Surface}" CornerRadius="20" Padding="4">
+                <UniformGrid Rows="1" Width="480">
+                    <RadioButton x:Name="HomeTab" GroupName="Tabs" Style="{StaticResource Segment}" Content="Главная" IsChecked="True" Checked="OnTab"/>
+                    <RadioButton x:Name="ChecksTab" GroupName="Tabs" Style="{StaticResource Segment}" Content="Проверка ПК" Checked="OnTab"/>
+                    <RadioButton x:Name="SettingsTab" GroupName="Tabs" Style="{StaticResource Segment}" Content="Настройки" Checked="OnTab"/>
+                </UniformGrid>
+            </Border>
+            <Button x:Name="UpdateButton" HorizontalAlignment="Right" Style="{StaticResource Ghost}" Click="OnUpdate"/>
+        </Grid>
+
+        <Border x:Name="Banner" DockPanel.Dock="Top" Background="{StaticResource SurfaceRaised}" CornerRadius="18" Padding="24,16" Margin="32,16,32,0">
+            <DockPanel>
+                <StackPanel x:Name="WaitButtons" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                    <Button Style="{StaticResource Ghost}" Content="Не применять" Margin="0,0,12,0" Click="OnWaitSkip"/>
+                    <Button Style="{StaticResource Ghost}" Content="Начать сейчас" Click="OnWaitNow"/>
+                </StackPanel>
+                <TextBlock x:Name="BannerText" Style="{StaticResource Body}" VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
+        <Grid>
+            <!-- Главная -->
+            <ScrollViewer x:Name="HomePage" VerticalScrollBarVisibility="Auto" Focusable="False">
+                <StackPanel Margin="32,24,32,32">
+                    <TextBlock x:Name="StatusText" Style="{StaticResource Title}"/>
+                    <TextBlock x:Name="ValueText" Style="{StaticResource Display}" Margin="-4,0,0,0"/>
+                    <TextBlock x:Name="DetailText" Style="{StaticResource Secondary}" Margin="0,4,0,0"/>
+
+                    <StackPanel x:Name="ProgressPanel" Margin="0,16,0,0">
+                        <ProgressBar x:Name="StepProgress" Style="{StaticResource Bar}" Maximum="1" AutomationProperties.Name="Текущий тест"/>
+                        <TextBlock x:Name="LeftText" Style="{StaticResource Secondary}" Margin="0,8,0,0"/>
+                    </StackPanel>
+
+                    <!-- Выбор стоит прямо над кнопкой, которая его использует -->
+                    <StackPanel x:Name="SetupPanel" Margin="0,24,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="3*"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="2*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Secondary}" Text="Как тщательно искать" Margin="0,0,0,8"/>
+                                <Border Background="{StaticResource Surface}" CornerRadius="20" Padding="4">
+                                    <UniformGrid x:Name="Presets" Rows="1"/>
+                                </Border>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Style="{StaticResource Secondary}" Text="Что снижать" Margin="0,0,0,8"/>
+                                <Border Background="{StaticResource Surface}" CornerRadius="20" Padding="4">
+                                    <UniformGrid Rows="1">
+                                        <RadioButton x:Name="OffsetMode" GroupName="Mode" Style="{StaticResource Segment}" Content="Напряжение" IsChecked="True" Checked="OnMode"/>
+                                        <RadioButton x:Name="PowerMode" GroupName="Mode" Style="{StaticResource Segment}" Content="Мощность" Checked="OnMode"/>
+                                    </UniformGrid>
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock x:Name="PlanText" Style="{StaticResource Secondary}" Margin="0,12,0,0"/>
+                    </StackPanel>
+
+                    <WrapPanel Margin="0,12,0,0">
+                        <Button x:Name="TuneButton" Style="{StaticResource Primary}" MinWidth="160" Margin="0,0,12,12" Click="OnTune"/>
+                        <Button x:Name="ApplyButton" Style="{StaticResource Ghost}" Content="Применить профиль" Margin="0,0,12,12" Click="OnApply"/>
+                        <Button x:Name="ResetButton" Style="{StaticResource Ghost}" Content="Вернуть заводские" Margin="0,0,12,12" Click="OnReset"/>
+                        <Button x:Name="SoftenButton" Style="{StaticResource Ghost}" Content="Смягчить на 10 мВ" Margin="0,0,12,12"
+                                ToolTip="Если ПК работает нестабильно: поднимет напряжение профиля на 10 мВ и применит его" Click="OnSoften"/>
+                        <Button x:Name="RisksButton" Style="{StaticResource Ghost}" Margin="0,0,12,12" Click="OnShowChecks"/>
+                    </WrapPanel>
+
+                    <Border Style="{StaticResource Card}" Margin="0,12,0,0" Padding="24,16">
+                        <UniformGrid Rows="1">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Secondary}" Text="Температура"/>
+                                <TextBlock x:Name="TempText" Style="{StaticResource Title}" Text="—"/>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Secondary}" Text="Мощность"/>
+                                <TextBlock x:Name="PowerText" Style="{StaticResource Title}" Text="—"/>
+                            </StackPanel>
+                            <StackPanel ToolTip="VID: напряжение, которое запрашивает ядро 0">
+                                <TextBlock Style="{StaticResource Secondary}" Text="Напряжение"/>
+                                <TextBlock x:Name="VidText" Style="{StaticResource Title}" Text="—"/>
+                            </StackPanel>
+                            <StackPanel ToolTip="Частота ядра 0">
+                                <TextBlock Style="{StaticResource Secondary}" Text="Частота"/>
+                                <TextBlock x:Name="ClockText" Style="{StaticResource Title}" Text="—"/>
+                            </StackPanel>
+                        </UniformGrid>
+                    </Border>
+
+                    <Border x:Name="ChartCard" Style="{StaticResource Card}" Margin="0,16,0,0">
+                        <local:StairChart x:Name="Chart" Height="168" AutomationProperties.Name="Шаги подбора"/>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Проверка ПК -->
+            <ScrollViewer x:Name="ChecksPage" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                <StackPanel Margin="32,24,32,32">
+                    <TextBlock x:Name="CpuText" Style="{StaticResource Title}"/>
+                    <TextBlock x:Name="SystemText" Style="{StaticResource Secondary}" Margin="0,4,0,8"/>
+                    <StackPanel x:Name="Checks"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Настройки -->
+            <ScrollViewer x:Name="SettingsPage" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed">
+                <StackPanel Margin="32,24,32,32">
+                    <TextBlock Style="{StaticResource Title}" Text="Запуск и обновления"/>
+                    <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+                        <StackPanel>
+                            <DockPanel>
+                                <CheckBox x:Name="AutostartSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Запускать вместе с Windows" Click="OnAutostart"/>
+                                <StackPanel Margin="0,0,24,0">
+                                    <TextBlock Style="{StaticResource Body}" Text="Запускать вместе с Windows"/>
+                                    <TextBlock Style="{StaticResource Secondary}" Text="Первую минуту VoltDrop не трогает процессор: можно успеть отменить профиль."/>
+                                    <TextBlock x:Name="AutostartError" Style="{StaticResource Body}" Foreground="{StaticResource Danger}"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Margin="0,24,0,0">
+                                <CheckBox x:Name="UpdatesSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Проверять обновления" Click="OnUpdatesSwitch"/>
+                                <StackPanel Margin="0,0,24,0">
+                                    <TextBlock Style="{StaticResource Body}" Text="Проверять обновления"/>
+                                    <TextBlock Style="{StaticResource Secondary}" Text="Перед установкой VoltDrop всегда спросит."/>
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Margin="0,24,0,0">
+                                <Button x:Name="CheckButton" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="Проверить сейчас" Click="OnCheckUpdates"/>
+                                <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="VersionText" Style="{StaticResource Body}"/>
+                                    <TextBlock x:Name="UpdateStatus" Style="{StaticResource Secondary}"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Style="{StaticResource Title}" Text="Точная настройка подбора" Margin="0,32,0,0"/>
+                    <Border Style="{StaticResource Card}" Margin="0,12,0,0" Padding="24,16">
+                        <Grid x:Name="SettingsGrid">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="180"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </DockPanel>
+</Window>

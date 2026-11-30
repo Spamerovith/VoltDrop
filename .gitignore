@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+.vs/
+.idea/
+*.user
+.env
+*.pem
+*.key
+*.pfx
+*.sig
