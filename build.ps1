@@ -28,8 +28,14 @@ function Reset-Folder([string]$path) {
 }
 
 $app = Join-Path $root 'VoltDrop'
-Reset-Folder $app
-Copy-Item -LiteralPath "$out\VoltDrop.exe" -Destination $app
+# Если там уже лежит точно такой же exe, не трогаем его: он может быть запущен, и Windows не даст его заменить.
+$current = @(Get-ChildItem -LiteralPath $app -Force -ErrorAction SilentlyContinue)
+$same = $current.Count -eq 1 -and $current[0].Name -eq 'VoltDrop.exe' -and
+    (Get-FileHash -LiteralPath $current[0].FullName).Hash -eq (Get-FileHash -LiteralPath "$out\VoltDrop.exe").Hash
+if (-not $same) {
+    Reset-Folder $app
+    Copy-Item -LiteralPath "$out\VoltDrop.exe" -Destination $app
+}
 
 if (-not $workspace) {
     Write-Host "Приложение: $app\VoltDrop.exe"
