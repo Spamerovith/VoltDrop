@@ -10,7 +10,7 @@ namespace VoltDrop;
 public sealed class UpdateFlow
 {
     public const string UpdatedArgument = "--updated";
-    static readonly TimeSpan Interval = TimeSpan.FromHours(6);
+    static readonly TimeSpan Interval = TimeSpan.FromHours(1), RetryInterval = TimeSpan.FromMinutes(5);
 
     readonly Controller _controller;
     readonly Updater _updater;
@@ -42,16 +42,17 @@ public sealed class UpdateFlow
         while (true)
         {
             await WaitIdle();
+            var checkedOk = true;
             if (_controller.State.CheckUpdates && !Busy)
             {
-                await CheckAsync(manual: false);
+                checkedOk = await CheckAsync(manual: false);
                 if (Available is { } info && info.Version != _asked)
                 {
                     await WaitIdle();
                     await AskAsync();
                 }
             }
-            await Task.Delay(Interval);
+            await Task.Delay(checkedOk ? Interval : RetryInterval);
         }
     }
 
@@ -60,9 +61,10 @@ public sealed class UpdateFlow
         while (_controller.Phase != AppPhase.Idle) await Task.Delay(2000);
     }
 
-    public async Task CheckAsync(bool manual)
+    /// <summary>false, если GitHub не ответил: тогда фоновая проверка повторится раньше обычного.</summary>
+    public async Task<bool> CheckAsync(bool manual)
     {
-        if (Busy) return;
+        if (Busy) return true;
         Busy = true;
         if (manual) Status = "Проверяю обновления";
         Changed?.Invoke();
@@ -71,9 +73,13 @@ public sealed class UpdateFlow
             Available = await _updater.CheckAsync();
             if (Available is { } info) Status = $"Доступна версия {info.Version}";
             else if (manual) Status = "Установлена последняя версия";
+            return true;
         }
-        catch (TuneException e) when (manual) { Status = e.Message; }
-        catch (TuneException) { } // без интернета фоновая проверка просто повторится позже
+        catch (TuneException e)
+        {
+            if (manual) Status = e.Message;
+            return false;
+        }
         finally
         {
             Busy = false;
